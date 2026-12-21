@@ -132,6 +132,15 @@ pub(super) fn deserialize_plist_from_file(
     path: &GuestPath,
     array_expected: bool,
 ) -> id {
+    deserialize_plist_from_file_with_options(env, path, array_expected, NSPropertyListImmutable)
+}
+
+pub(super) fn deserialize_plist_from_file_with_options(
+    env: &mut Environment,
+    path: &GuestPath,
+    array_expected: bool,
+    mut_options: NSPropertyListMutabilityOptions,
+) -> id {
     log_dbg!("Reading plist from {:?}.", path);
     let Ok(bytes) = env.fs.read(path) else {
         log_dbg!("Couldn't read file, returning nil.");
@@ -158,7 +167,7 @@ pub(super) fn deserialize_plist_from_file(
     // Note: The top-most container mutability may change
     // depending on the caller.
     // (see `NSMutableArray` and `NSMutableDictionary` implementations)
-    deserialize_plist(env, &root, NSPropertyListImmutable)
+    deserialize_plist(env, &root, mut_options)
 }
 
 fn deserialize_plist(

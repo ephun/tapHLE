@@ -32,6 +32,34 @@ pub const CLASSES: ClassExports = objc_classes! {
 
 };
 
+/// Whether compositing this layer and everything below it would leave the
+/// screen unchanged, with no animations to run either.
+fn draws_nothing(env: &Environment, layer: id) -> bool {
+    let host_obj: &CALayerHostObject = env.objc.borrow(layer);
+    // Animations are advanced by the compositor. Skipping it here would leave
+    // e.g. a view fading out stuck: its opacity is already zero, but its
+    // completion callback would never be called.
+    if !host_obj.animations.is_empty() || !host_obj.anonymous_animations.is_empty() {
+        return false;
+    }
+    if host_obj.hidden || host_obj.opacity == 0.0 {
+        return true;
+    }
+    host_obj
+        .background_color
+        .as_ref()
+        .is_none_or(|color| color.a == 0.0)
+        && host_obj.contents == nil
+        && host_obj.cg_context.is_none()
+        && !host_obj.needs_display
+        && host_obj.drawable_properties == nil
+        && host_obj.presented_pixels.is_none()
+        && host_obj
+            .sublayers
+            .iter()
+            .all(|&sublayer| draws_nothing(env, sublayer))
+}
+
 /// If there is an opaque `CAEAGLLayer` that covers the entire screen, this
 /// returns a pointer to it. Otherwise, it returns [nil].
 ///
@@ -110,7 +138,15 @@ pub fn find_fullscreen_eagl_layer(env: &mut Environment) -> id {
             return nil;
         }
 
-        if let Some(&next) = layer_host_obj.sublayers.last() {
+        // An overlay that draws nothing doesn't get in the way (typically the
+        // hidden or empty container view of an ad banner).
+        let next = layer_host_obj
+            .sublayers
+            .iter()
+            .rev()
+            .copied()
+            .find(|&sublayer| !draws_nothing(env, sublayer));
+        if let Some(next) = next {
             layer = next;
         } else {
             break;

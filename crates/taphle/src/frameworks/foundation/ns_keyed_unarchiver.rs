@@ -340,6 +340,10 @@ fn unarchive_key(env: &mut Environment, unarchiver: id, key: Uid) -> id {
             host_obj.current_key = Some(key);
 
             let new_object: id = msg![env; class alloc];
+            // Objects decoded by -initWithCoder: may refer back to this one (a
+            // child to its parent), so make it known before it's initialized.
+            let host_obj = borrow_host_obj(env, unarchiver); // reborrow
+            host_obj.already_unarchived[key.get() as usize] = Some(new_object);
             let new_object: id = msg![env; new_object initWithCoder:unarchiver];
 
             let host_obj = borrow_host_obj(env, unarchiver); // reborrow

@@ -14,6 +14,7 @@ use crate::objc;
 pub const DYLIB_LIST: &[&super::HostDylib] = &[
     &libc::DYLIB,
     &objc::DYLIB,
+    &frameworks::ad_support::DYLIB,
     &frameworks::audio_toolbox::DYLIB,
     &frameworks::avfoundation::DYLIB,
     &frameworks::cfnetwork::DYLIB,

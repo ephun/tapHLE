@@ -646,3 +646,54 @@ pub(super) fn class_replaceMethod(
     let old_imp = imp_to_guest_function(env, old_imp);
     Ptr::from_bits(old_imp.addr_with_thumb_bit())
 }
+
+/// Types that key-value coding boxes and unboxes, with their Objective-C
+/// encodings.
+macro_rules! for_each_kvc_type {
+    ($type_id:expr, |$t:ident| $signature:ty) => {{
+        use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
+        let type_id = $type_id;
+        macro_rules! check {
+            ($rust:ty, $encoding:expr) => {{
+                type $t = $rust;
+                if type_id == <$signature as MsgSendSignature>::type_info().0 {
+                    return Some($encoding);
+                }
+            }};
+        }
+        check!(f32, "f");
+        check!(f64, "d");
+        check!(bool, "c");
+        check!(i32, "i");
+        check!(u32, "I");
+        check!(i64, "q");
+        check!(CGPoint, "{CGPoint=ff}");
+        check!(CGSize, "{CGSize=ff}");
+        check!(CGRect, "{CGRect={CGPoint=ff}{CGSize=ff}}");
+        None
+    }};
+}
+
+impl ObjC {
+    fn host_method_type_id(&self, class: Class, sel: SEL) -> Option<TypeId> {
+        match self.class_get_method_implementation(class, sel)? {
+            IMP::Host(host_imp) => Some(host_imp.type_info().0),
+            IMP::Guest(_) => None,
+        }
+    }
+
+    /// Host methods don't record an Objective-C type encoding. This gives the
+    /// encoding of the return type of a host-implemented getter, for the types
+    /// that key-value coding needs to box. `None` for objects.
+    pub fn host_getter_encoding(&self, class: Class, sel: SEL) -> Option<&'static str> {
+        for_each_kvc_type!(self.host_method_type_id(class, sel)?, |T| (T, (id, SEL)))
+    }
+
+    /// Like [Self::host_getter_encoding], for the argument of a setter.
+    pub fn host_setter_encoding(&self, class: Class, sel: SEL) -> Option<&'static str> {
+        for_each_kvc_type!(self.host_method_type_id(class, sel)?, |T| (
+            (),
+            (id, SEL, T)
+        ))
+    }
+}

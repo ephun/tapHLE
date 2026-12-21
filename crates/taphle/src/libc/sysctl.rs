@@ -73,11 +73,16 @@ enum SysCtlNamePath {
 // Clippy complains about the type.
 // Below values corresponds to the original iPhone.
 // Reference https://www.mail-archive.com/misc@openbsd.org/msg80988.html
-static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
+static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 24] = [
     // Generic CPU, I/O
     (SysCtlNamePath::Length2(CTL_HW, HW_MACHINE), "hw.machine", SysInfoType::String(b"iPhone1,1")),
     (SysCtlNamePath::Length2(CTL_HW, HW_MODEL), "hw.model", SysInfoType::String(b"M68AP")),
     (SysCtlNamePath::Length2(CTL_HW, HW_NCPU), "hw.ncpu", SysInfoType::Int32(1)),
+    (SysCtlNamePath::Undefined, "hw.physicalcpu", SysInfoType::Int32(1)),
+    (SysCtlNamePath::Undefined, "hw.physicalcpu_max", SysInfoType::Int32(1)),
+    (SysCtlNamePath::Undefined, "hw.logicalcpu", SysInfoType::Int32(1)),
+    (SysCtlNamePath::Undefined, "hw.logicalcpu_max", SysInfoType::Int32(1)),
+    (SysCtlNamePath::Undefined, "hw.activecpu", SysInfoType::Int32(1)),
     (SysCtlNamePath::Undefined, "hw.cputype", SysInfoType::Int32(12)),
     (SysCtlNamePath::Undefined, "hw.cpusubtype", SysInfoType::Int32(6)),
     (SysCtlNamePath::Length2(CTL_HW, HW_CPU_FREQ), "hw.cpufrequency", SysInfoType::Int64(412000000)),
@@ -95,6 +100,7 @@ static SYSCTL_VALUES: [(SysCtlNamePath, &str, SysInfoType); 18] = [
     (SysCtlNamePath::Length2(CTL_KERN, KERN_OSVERSION), "kern.osversion", SysInfoType::String(b"7A341")),
     // Last 0 here is an unnamed placeholder
     (SysCtlNamePath::Length4(CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0), "kern.proc.all", SysInfoType::Struct),
+    (SysCtlNamePath::Undefined, "sysctl.proc_native", SysInfoType::Int32(1)),
 ];
 
 static STRING_MAP: LazyLock<HashMap<&str, SysInfoType>> = LazyLock::new(|| {

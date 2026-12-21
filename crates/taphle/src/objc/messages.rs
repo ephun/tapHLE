@@ -15,6 +15,7 @@ use super::objects::CxxLifecycle;
 use super::{id, nil, Class, ClassHostObject, ObjC, IMP, SEL};
 use crate::abi::{write_next_arg, CallFromHost, GuestRet};
 use crate::environment::ThreadId;
+use crate::frameworks::foundation::ns_method_signature::value_encoding_size;
 use crate::libc::pthread::cond::{
     pthread_cond_broadcast, pthread_cond_destroy, pthread_cond_init, pthread_cond_t,
     pthread_cond_wait,
@@ -23,7 +24,7 @@ use crate::libc::pthread::mutex::{
     pthread_mutex_destroy, pthread_mutex_init, pthread_mutex_lock, pthread_mutex_t,
     pthread_mutex_unlock,
 };
-use crate::mem::{guest_size_of, ConstPtr, MutPtr, MutVoidPtr, Ptr, SafeRead};
+use crate::mem::{guest_size_of, ConstPtr, GuestUSize, MutPtr, MutVoidPtr, Ptr, SafeRead};
 use crate::objc::classes::InitializationStatus;
 use crate::Environment;
 use std::any::TypeId;
@@ -355,7 +356,31 @@ fn trace_selector(env: &mut Environment, receiver: id, selector: SEL, super2: Op
             None => "<no class>".to_string(),
         }
     };
-    log!("trace: [{} ({:?}) {}]", class_name, receiver, selector_str);
+    // The first argument, spelled out if it is a string.
+    let argument: id = Ptr::from_bits(env.cpu.regs()[2]);
+    let argument = if selector_str.contains(':')
+        && argument != nil
+        && env.objc.get_host_object(argument).is_some()
+        && {
+            let class = ObjC::read_isa(argument, &env.mem);
+            env.objc
+                .try_get_class_name(class)
+                .is_some_and(|name| name.contains("NSString"))
+        } {
+        format!(
+            "{:?}",
+            crate::frameworks::foundation::ns_string::to_rust_string(env, argument)
+        )
+    } else {
+        format!("{argument:?}")
+    };
+    log!(
+        "trace: [{} ({:?}) {}] {}",
+        class_name,
+        receiver,
+        selector_str,
+        argument
+    );
 }
 
 #[allow(non_snake_case)]
@@ -420,6 +445,23 @@ fn objc_msgSend_inner(
     loop {
         if class == nil {
             assert!(class != orig_class);
+            if super2.is_none() {
+                if let Some(target) = try_forwarding_target(env, receiver, selector) {
+                    log_dbg!(
+                        "Forwarding {} from {:?} to {:?}",
+                        selector.as_str(&env.mem),
+                        receiver,
+                        target
+                    );
+                    env.cpu.regs_mut()[0] = target.to_bits();
+                    objc_msgSend_inner(env, target, selector, None, tolerate_type_mismatch, false);
+                    return;
+                }
+            }
+
+            if super2.is_none() && try_forward_invocation(env, receiver, selector) {
+                return;
+            }
 
             let class_host_object = env.objc.get_host_object(orig_class).unwrap();
             let &super::ClassHostObject {
@@ -967,6 +1009,99 @@ pub fn autorelease(env: &mut Environment, object: id) -> id {
         return nil;
     }
     msg![env; object autorelease]
+}
+
+/// Objective-C fast message forwarding: ask the receiver for a replacement
+/// target via `-forwardingTargetForSelector:`. Registers r0-r3 are restored so
+/// the original message arguments survive the nested call.
+fn try_forwarding_target(env: &mut Environment, receiver: id, selector: SEL) -> Option<id> {
+    let fwd_sel = env.objc.lookup_selector("forwardingTargetForSelector:")?;
+    if !env.objc.object_has_method(&env.mem, receiver, fwd_sel) {
+        return None;
+    }
+    let saved: [u32; 4] = {
+        let r = env.cpu.regs();
+        [r[0], r[1], r[2], r[3]]
+    };
+    let target: id = msg![env; receiver forwardingTargetForSelector:selector];
+    env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+    if target != nil && target != receiver {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+/// Objective-C normal message forwarding: package the message up as an
+/// `NSInvocation` and give it to the receiver's `-forwardInvocation:`.
+///
+/// Returns `false`, with the registers unchanged, if the receiver doesn't
+/// implement that or doesn't recognize the selector.
+fn try_forward_invocation(env: &mut Environment, receiver: id, selector: SEL) -> bool {
+    let Some(forward_selector) = env.objc.lookup_selector("forwardInvocation:") else {
+        return false;
+    };
+    if !env
+        .objc
+        .object_has_method(&env.mem, receiver, forward_selector)
+    {
+        return false;
+    }
+
+    let saved: [u32; 4] = env.cpu.regs()[0..4].try_into().unwrap();
+    let signature: id = msg![env; receiver methodSignatureForSelector:selector];
+    if signature == nil {
+        env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+        return false;
+    }
+    let return_size: GuestUSize = msg![env; signature methodReturnLength];
+    let return_type: ConstPtr<u8> = msg![env; signature methodReturnType];
+    if return_size > 4 && env.mem.read(return_type) == b'{' {
+        // TODO: objc_msgSend_stret
+        env.cpu.regs_mut()[0..4].copy_from_slice(&saved);
+        return false;
+    }
+
+    let invocation: id = msg_class![env; NSInvocation invocationWithMethodSignature:signature];
+    () = msg![env; invocation setTarget:receiver];
+    () = msg![env; invocation setSelector:selector];
+
+    let mut arg_word = 2; // skip self and _cmd
+    let arg_count: GuestUSize = msg![env; signature numberOfArguments];
+    for i in 2..arg_count {
+        let arg_type: ConstPtr<u8> = msg![env; signature getArgumentTypeAtIndex:i];
+        let mut encoding = env.mem.cstr_at_utf8(arg_type).unwrap();
+        let words = value_encoding_size(&mut encoding).div_ceil(4).max(1);
+        let buffer: MutPtr<u32> = env.mem.alloc(words * 4).cast();
+        for word in 0..words {
+            // The first four words are in registers, the rest on the stack.
+            let value: u32 = if arg_word < 4 {
+                saved[arg_word as usize]
+            } else {
+                let sp: ConstPtr<u32> = Ptr::from_bits(env.cpu.regs()[crate::cpu::Cpu::SP]);
+                env.mem.read(sp + (arg_word - 4))
+            };
+            env.mem.write(buffer + word, value);
+            arg_word += 1;
+        }
+        let index = i as i32;
+        let buffer: MutVoidPtr = buffer.cast();
+        () = msg![env; invocation setArgument:buffer atIndex:index];
+        env.mem.free(buffer);
+    }
+
+    () = msg![env; receiver forwardInvocation:invocation];
+
+    let mut result = [0u32; 2];
+    if return_size != 0 {
+        let buffer = env.mem.calloc(8);
+        () = msg![env; invocation getReturnValue:buffer];
+        let words: MutPtr<u32> = buffer.cast();
+        result = [env.mem.read(words), env.mem.read(words + 1)];
+        env.mem.free(buffer);
+    }
+    env.cpu.regs_mut()[0..2].copy_from_slice(&result);
+    true
 }
 
 #[cfg(test)]

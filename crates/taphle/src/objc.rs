@@ -25,6 +25,7 @@ use crate::MutexId;
 use std::collections::HashMap;
 
 mod arc;
+mod associated_objects;
 mod blocks;
 mod classes;
 mod fast_enumeration;
@@ -110,6 +111,9 @@ pub struct ObjC {
     /// Mutexes used in @synchronized blocks (objc_sync_enter/exit).
     sync_mutexes: HashMap<id, MutexId>,
 
+    /// Values stored by objc_setAssociatedObject.
+    associated_objects: HashMap<id, Vec<associated_objects::Association>>,
+
     /// Mutexes for running the +initialize function.
     initializer_threads: HashMap<id, ThreadInitializer>,
 
@@ -136,6 +140,7 @@ impl ObjC {
             classes: HashMap::new(),
             class_name_strings: HashMap::new(),
             sync_mutexes: HashMap::new(),
+            associated_objects: HashMap::new(),
             initializer_threads: HashMap::new(),
             message_type_info: None,
             method_objects: HashMap::new(),
@@ -155,6 +160,7 @@ pub const DYLIB: HostDylib = HostDylib {
         blocks::FUNCTIONS,
         fast_enumeration::FUNCTIONS,
         properties::FUNCTIONS,
+        associated_objects::FUNCTIONS,
     ],
 };
 

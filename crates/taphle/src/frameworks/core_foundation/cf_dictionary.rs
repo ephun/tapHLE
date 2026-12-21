@@ -132,6 +132,16 @@ fn CFDictionaryGetValueIfPresent(
     true
 }
 
+fn CFDictionaryContainsKey(
+    env: &mut Environment,
+    dict: CFDictionaryRef,
+    key: ConstVoidPtr,
+) -> bool {
+    let key: id = key.cast().cast_mut();
+    let res: id = msg![env; dict objectForKey:key];
+    res != nil
+}
+
 fn CFDictionaryGetCount(env: &mut Environment, dict: CFDictionaryRef) -> CFIndex {
     let count: NSUInteger = msg![env; dict count];
     log_dbg!("CFDictionaryGetCount dict {:?} {}", dict, count);
@@ -291,6 +301,7 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(CFDictionaryRemoveAllValues(_)),
     export_c_func!(CFDictionaryGetValue(_, _)),
     export_c_func!(CFDictionaryGetValueIfPresent(_, _, _)),
+    export_c_func!(CFDictionaryContainsKey(_, _)),
     export_c_func!(CFDictionaryGetCount(_)),
     export_c_func!(CFDictionaryGetKeysAndValues(_, _, _)),
 ];

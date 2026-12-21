@@ -103,6 +103,8 @@ pub struct UIViewHostObject {
     autoresizes_subviews: bool,
     /// Set by `-setNeedsLayout`, cleared when the layout actually happens.
     needs_layout: bool,
+    /// Strong references.
+    gesture_recognizers: Vec<id>,
 }
 impl HostObject for UIViewHostObject {}
 impl Default for UIViewHostObject {
@@ -123,6 +125,7 @@ impl Default for UIViewHostObject {
             // UIKit's default is YES.
             autoresizes_subviews: true,
             needs_layout: false,
+            gesture_recognizers: Vec::new(),
         }
     }
 }
@@ -213,6 +216,13 @@ fn init_common(env: &mut Environment, this: id) -> id {
     env.framework_state.uikit.ui_view.views.push(this);
 
     this
+}
+
+pub(super) fn gesture_recognizers(env: &Environment, view: id) -> Vec<id> {
+    env.objc
+        .borrow::<UIViewHostObject>(view)
+        .gesture_recognizers
+        .clone()
 }
 
 /// Flag a newly mounted view for layout.
@@ -832,6 +842,47 @@ pub const CLASSES: ClassExports = objc_classes! {
     mark_needs_layout_on_mount(env, view);
 }
 
+- (())insertSubview:(id)view aboveSubview:(id)sibling {
+    if view == nil {
+        return; // e.g. the view of a movie player, which has none yet
+    }
+    // Removing the view first keeps its old position from shifting the index.
+    retain(env, view);
+    () = msg![env; view removeFromSuperview];
+    let subviews = &env.objc.borrow::<UIViewHostObject>(this).subviews;
+    let index = subviews
+        .iter()
+        .position(|&subview| subview == sibling)
+        .map_or(subviews.len(), |index| index + 1);
+    let index: NSInteger = index.try_into().unwrap();
+    () = msg![env; this insertSubview:view atIndex:index];
+    release(env, view);
+}
+
+- (())addGestureRecognizer:(id)recognizer {
+    if recognizer == nil {
+        return;
+    }
+    retain(env, recognizer);
+    super::ui_gesture_recognizer::set_view(env, recognizer, this);
+    env.objc
+        .borrow_mut::<UIViewHostObject>(this)
+        .gesture_recognizers
+        .push(recognizer);
+}
+
+- (())removeGestureRecognizer:(id)recognizer {
+    let recognizers = &mut env
+        .objc
+        .borrow_mut::<UIViewHostObject>(this)
+        .gesture_recognizers;
+    if let Some(index) = recognizers.iter().position(|&r| r == recognizer) {
+        recognizers.remove(index);
+        super::ui_gesture_recognizer::set_view(env, recognizer, nil);
+        release(env, recognizer);
+    }
+}
+
 - (())insertSubview:(id)view belowSubview:(id)sibling {
     retain(env, view);
     () = msg![env; view removeFromSuperview];
@@ -939,8 +990,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         autoresizing_mask: _,
         autoresizes_subviews: _,
         needs_layout: _,
+        gesture_recognizers,
     } = std::mem::take(env.objc.borrow_mut(this));
 
+    for recognizer in gesture_recognizers {
+        super::ui_gesture_recognizer::set_view(env, recognizer, nil);
+        release(env, recognizer);
+    }
     release(env, layer);
     assert!(view_controller == nil);
     assert!(superview == nil);

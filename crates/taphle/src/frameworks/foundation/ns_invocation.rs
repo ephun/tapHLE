@@ -10,7 +10,7 @@ use crate::cpu::Cpu;
 use crate::frameworks::foundation::ns_method_signature::type_encoding_size;
 use crate::frameworks::foundation::{NSInteger, NSUInteger};
 use crate::libc::string::strdup;
-use crate::mem::{ConstPtr, MutPtr, MutVoidPtr};
+use crate::mem::{ConstPtr, GuestUSize, MutPtr, MutVoidPtr};
 use crate::msg;
 use crate::objc::{
     autorelease, id, nil, objc_classes, objc_msgSend, release, retain, ClassExports, HostObject,
@@ -40,6 +40,22 @@ struct NSInvocationHostObject {
 }
 impl HostObject for NSInvocationHostObject {}
 
+/// Drop qualifiers such as `const`, and treat everything that is an object
+/// (including classes and blocks) alike.
+fn normalize_type(encoding: &str) -> String {
+    let encoding = encoding.trim_start_matches(['r', 'n', 'N', 'o', 'O', 'R', 'V']);
+    if encoding.starts_with(['@', '#']) {
+        "@".to_string()
+    } else {
+        encoding.to_string()
+    }
+}
+
+/// How many words a struct argument takes up.
+fn struct_words(encoding: &str) -> GuestUSize {
+    type_encoding_size(encoding).div_ceil(4)
+}
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -52,10 +68,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     let mut argument_types: Vec<String> = Vec::with_capacity(num_of_args as usize);
     for i in 0..num_of_args {
         let type_ptr: ConstPtr<u8> = msg![env; sig getArgumentTypeAtIndex:i];
-        argument_types.push(env.mem.cstr_at_utf8(type_ptr).unwrap().to_string());
+        argument_types.push(normalize_type(env.mem.cstr_at_utf8(type_ptr).unwrap()));
     }
     let return_type_ptr: ConstPtr<u8> = msg![env; sig methodReturnType];
-    let return_type = env.mem.cstr_at_utf8(return_type_ptr).unwrap().to_string();
+    let return_type = normalize_type(env.mem.cstr_at_utf8(return_type_ptr).unwrap());
     let host_object = Box::new(NSInvocationHostObject {
         sig,
         argument_types,
@@ -208,6 +224,14 @@ pub const CLASSES: ClassExports = objc_classes! {
             let arg = env.mem.read(arg_loc);
             env.mem.alloc_and_write(arg).cast()
         }
+        _ if arg_type.starts_with('{') => {
+            let words = struct_words(arg_type);
+            let size = type_encoding_size(arg_type);
+            let bytes = env.mem.bytes_at(arg_loc.cast().cast_const(), size).to_vec();
+            let new = env.mem.calloc(words * 4);
+            env.mem.bytes_at_mut(new.cast(), size).copy_from_slice(&bytes);
+            new
+        }
         _ => unimplemented!("unhandled argument type {arg_type}"),
     };
 
@@ -244,6 +268,7 @@ pub const CLASSES: ClassExports = objc_classes! {
             "*" => <MutPtr<u8> as GuestArg>::REG_COUNT,
             // pointer cases
             _ if arg_type.starts_with('^') => <MutVoidPtr as GuestArg>::REG_COUNT,
+            _ if arg_type.starts_with('{') => struct_words(arg_type) as usize,
             _ => unimplemented!("reg_count for {arg_type}")
         }
     }
@@ -315,6 +340,16 @@ pub const CLASSES: ClassExports = objc_classes! {
                     .map_or(MutVoidPtr::null(), |slot| env.mem.read(slot.cast().cast_const()));
                 let regs = env.cpu.regs_mut();
                 write_next_arg::<MutVoidPtr>(&mut reg_offset, regs, &mut env.mem, arg_val);
+            }
+            // Structs are passed as a sequence of words.
+            _ if arg_type.starts_with('{') => {
+                for word in 0..struct_words(arg_type) {
+                    let word_val: u32 = arg_slot.map_or(0, |slot| {
+                        env.mem.read(slot.cast::<u32>().cast_const() + word)
+                    });
+                    let regs = env.cpu.regs_mut();
+                    write_next_arg::<u32>(&mut reg_offset, regs, &mut env.mem, word_val);
+                }
             }
             _ => unimplemented!("write_next_arg for {arg_type}")
         }

@@ -58,6 +58,36 @@ fn system_face(env: &Environment, style: Style) -> (Face, &'static str) {
     (font::resolve(name, &env.options), name)
 }
 
+/// A font the app brings along, looked up by file name.
+///
+/// UIKit itself doesn't do this: it returns nil for such a name unless the font
+/// is listed under `UIAppFonts`, and the app then draws the text by loading the
+/// file through Core Graphics. We never return nil for an unknown font, so that
+/// fallback isn't reached, but we can use the font the app wanted.
+fn app_font_face(env: &mut Environment, name: &str) -> Option<Face> {
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    for extension in ["ttf", "otf"] {
+        let path = env.bundle.bundle_path().join(format!("{name}.{extension}"));
+        // This is a guest path, which is only used as a unique key here.
+        let face = Face::Host {
+            path: path.as_str().into(),
+            index: 0,
+        };
+        let fonts = &mut env.framework_state.uikit.ui_font.fonts;
+        if fonts.contains_key(&face) {
+            return Some(face);
+        }
+        if let Ok(bytes) = env.fs.read(&path) {
+            log!("Using the app's own font {:?}.", path);
+            fonts.insert(face.clone(), Font::from_vec(bytes));
+            return Some(face);
+        }
+    }
+    None
+}
+
 struct UIFontHostObject {
     size: CGFloat,
     face: Face,
@@ -144,7 +174,8 @@ pub const CLASSES: ClassExports = objc_classes! {
             size:(CGFloat)fontSize {
     let font_name = to_rust_string(env, fontName).to_string();
     let host_object = UIFontHostObject {
-        face: font::resolve(&font_name, &env.options),
+        face: app_font_face(env, &font_name)
+            .unwrap_or_else(|| font::resolve(&font_name, &env.options)),
         size: fontSize,
         name: font_name,
     };

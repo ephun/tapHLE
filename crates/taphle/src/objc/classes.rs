@@ -724,14 +724,35 @@ impl ObjC {
             // We don't have a real implementation for this class, use a
             // placeholder.
 
-            class_host_object = Box::new(UnimplementedClass {
-                name: name.to_string(),
-                is_metaclass: false,
-            });
-            metaclass_host_object = Box::new(UnimplementedClass {
-                name: name.to_string(),
-                is_metaclass: true,
-            });
+            // Screens of online services that no longer work for these apps on
+            // real devices either. Apps show them when a button is pressed, so
+            // creating one gives nil rather than ending the app.
+            const NIL_CLASSES: &[&str] = &[
+                "GKAchievementViewController",
+                "GKLeaderboardViewController",
+                "SKStoreProductViewController",
+                "SLComposeViewController",
+                "TWTweetComposeViewController",
+            ];
+            if NIL_CLASSES.contains(&name) {
+                class_host_object = Box::new(FakeClass {
+                    name: name.to_string(),
+                    is_metaclass: false,
+                });
+                metaclass_host_object = Box::new(FakeClass {
+                    name: name.to_string(),
+                    is_metaclass: true,
+                });
+            } else {
+                class_host_object = Box::new(UnimplementedClass {
+                    name: name.to_string(),
+                    is_metaclass: false,
+                });
+                metaclass_host_object = Box::new(UnimplementedClass {
+                    name: name.to_string(),
+                    is_metaclass: true,
+                });
+            }
         }
 
         // NSObject's metaclass is special: it is its own metaclass, and it's

@@ -18,10 +18,7 @@
 
 use super::{NSNotFound, NSRange, NSUInteger};
 use crate::mem::MutPtr;
-use crate::objc::{
-    autorelease, id, msg, objc_classes, Class, ClassExports, HostObject, NSZonePtr,
-};
-use crate::Environment;
+use crate::objc::{autorelease, id, msg, objc_classes, Class, ClassExports, HostObject, NSZonePtr};
 
 /// The ranges, sorted by location, disjoint, and never adjacent — two ranges
 /// that touch are always merged into one, so "is this one range?" is answered
@@ -133,9 +130,7 @@ impl IndexSet {
     }
 
     fn iter(&self) -> impl Iterator<Item = NSUInteger> + '_ {
-        self.ranges
-            .iter()
-            .flat_map(|&(loc, len)| loc..(loc + len))
+        self.ranges.iter().flat_map(|&(loc, len)| loc..(loc + len))
     }
 }
 

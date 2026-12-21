@@ -7,7 +7,8 @@
 
 use super::ns_enumerator::{fast_enumeration_helper, NSFastEnumerationState};
 use super::ns_property_list_serialization::{
-    deserialize_plist_from_file, NSPropertyListBinaryFormat_v1_0,
+    deserialize_plist_from_file, deserialize_plist_from_file_with_options,
+    NSPropertyListBinaryFormat_v1_0, NSPropertyListMutableContainers,
 };
 use super::ns_sort_descriptor;
 use super::{
@@ -23,7 +24,7 @@ use crate::libc::stdlib::qsort::qsort_generic;
 use crate::mem::{ConstPtr, MutPtr, MutVoidPtr, Ptr};
 use crate::objc::{
     autorelease, id, msg, msg_class, msg_send, nil, objc_classes, release, retain, Class,
-    ClassExports, HostObject, NSZonePtr, SEL,
+    ClassExports, HostObject, NSZonePtr, TrivialHostObject, SEL,
 };
 use crate::Environment;
 
@@ -41,6 +42,21 @@ pub(super) struct ArrayHostObject {
     pub(super) array: Vec<id>,
 }
 impl HostObject for ArrayHostObject {}
+
+/// Whether a guest subclass of `NSArray` or `NSMutableArray` follows the
+/// documented rules for subclassing a class cluster: it keeps its contents in
+/// storage of its own and overrides the primitive methods that everything else
+/// is built on. Such a class works as itself, and needs nothing from
+/// `_tapHLE_NSArray`. `CHCircularBuffer` from CHDataStructures is an example.
+fn has_own_storage(env: &mut Environment, class: Class, base: &'static str) -> bool {
+    let base = env.objc.get_known_class(base, &mut env.mem);
+    ["count", "objectAtIndex:"].iter().all(|name| {
+        env.objc.lookup_selector(name).is_some_and(|sel| {
+            env.objc
+                .class_overrides_method_of_superclass(class, sel, base)
+        })
+    })
+}
 
 pub const CLASSES: ClassExports = objc_classes! {
 
@@ -69,6 +85,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     // AS_NSArrayJSONSerializable — where the class exists to hang methods off
     // and the instances are ordinary arrays.
     if this != env.objc.get_known_class("NSArray", &mut env.mem) {
+        if has_own_storage(env, this, "NSArray") {
+            return env.objc.alloc_object(this, Box::new(TrivialHostObject), &mut env.mem);
+        }
         log_once!("TODO: a guest subclass of NSArray was allocated; it gets a plain array and loses its own class");
     }
     msg_class![env; _tapHLE_NSArray allocWithZone:zone]
@@ -228,6 +247,51 @@ pub const CLASSES: ClassExports = objc_classes! {
     idx != NSNotFound as NSUInteger
 }
 
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object {
+    let count: NSUInteger = msg![env; this count];
+    msg![env; this indexOfObjectIdenticalTo:object inRange:(NSRange { location: 0, length: count })]
+}
+
+- (NSUInteger)indexOfObjectIdenticalTo:(id)object inRange:(NSRange)range {
+    for i in range.location..(range.location + range.length) {
+        let current: id = msg![env; this objectAtIndex:i];
+        if current == object {
+            return i;
+        }
+    }
+    NSNotFound as NSUInteger
+}
+
+- (id)arrayByAddingObject:(id)object {
+    let new: id = msg_class![env; NSMutableArray arrayWithArray:this];
+    () = msg![env; new addObject:object];
+    msg_class![env; NSArray arrayWithArray:new]
+}
+
+- (id)arrayByAddingObjectsFromArray:(id)other { // NSArray*
+    let new: id = msg_class![env; NSMutableArray arrayWithArray:this];
+    if other != nil {
+        () = msg![env; new addObjectsFromArray:other];
+    }
+    msg_class![env; NSArray arrayWithArray:new]
+}
+
+- (id)firstObjectCommonWithArray:(id)other { // NSArray*
+    let count: NSUInteger = msg![env; this count];
+    for i in 0..count {
+        let object: id = msg![env; this objectAtIndex:i];
+        let common: bool = msg![env; other containsObject:object];
+        if common {
+            return object;
+        }
+    }
+    nil
+}
+
+- (id)objectAtIndexedSubscript:(NSUInteger)index {
+    msg![env; this objectAtIndex:index]
+}
+
 - (id)firstObject {
     let size: NSUInteger = msg![env; this count];
     if size == 0 {
@@ -352,6 +416,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     // See the note on +[NSArray allocWithZone:]: the same trade, for the same
     // reason.
     if this != env.objc.get_known_class("NSMutableArray", &mut env.mem) {
+        if has_own_storage(env, this, "NSMutableArray") {
+            return env.objc.alloc_object(this, Box::new(TrivialHostObject), &mut env.mem);
+        }
         log_once!("TODO: a guest subclass of NSMutableArray was allocated; it gets a plain array and loses its own class");
     }
     msg_class![env; _tapHLE_NSMutableArray allocWithZone:zone]
@@ -392,10 +459,11 @@ pub const CLASSES: ClassExports = objc_classes! {
         return nil;
     }
     let path = ns_string::to_rust_string(env, path);
-    let tmp = deserialize_plist_from_file(
+    let tmp = deserialize_plist_from_file_with_options(
         env,
         GuestPath::new(&path),
         /* array_expected: */ true,
+        NSPropertyListMutableContainers,
     );
     if tmp == nil {
         return nil;
@@ -409,7 +477,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithContentsOfURL:(id)url { // NSURL*
     release(env, this);
     let path = ns_url::to_rust_path(env, url);
-    let tmp = deserialize_plist_from_file(env, &path, /* array_expected: */ true);
+    let tmp = deserialize_plist_from_file_with_options(env, &path, /* array_expected: */ true, NSPropertyListMutableContainers);
     if tmp == nil {
         return nil;
     }
@@ -418,6 +486,36 @@ pub const CLASSES: ClassExports = objc_classes! {
     let res = msg![env; res initWithArray:tmp];
     release(env, tmp);
     res
+}
+
+- (())exchangeObjectAtIndex:(NSUInteger)first withObjectAtIndex:(NSUInteger)second {
+    let first_object: id = msg![env; this objectAtIndex:first];
+    let second_object: id = msg![env; this objectAtIndex:second];
+    retain(env, first_object);
+    () = msg![env; this replaceObjectAtIndex:first withObject:second_object];
+    () = msg![env; this replaceObjectAtIndex:second withObject:first_object];
+    release(env, first_object);
+}
+
+- (())removeObjectIdenticalTo:(id)object {
+    let count: NSUInteger = msg![env; this count];
+    // Keep it alive: the array may hold the last reference.
+    retain(env, object);
+    for i in (0..count).rev() {
+        let current: id = msg![env; this objectAtIndex:i];
+        if current == object {
+            () = msg![env; this removeObjectAtIndex:i];
+        }
+    }
+    release(env, object);
+}
+
+- (())removeObjectsAtIndexes:(id)indexes { // NSIndexSet*
+    let mut index: NSUInteger = msg![env; indexes lastIndex];
+    while index != NSNotFound as NSUInteger {
+        () = msg![env; this removeObjectAtIndex:index];
+        index = msg![env; indexes indexLessThanIndex:index];
+    }
 }
 
 - (())addObjectsFromArray:(id)other { // NSArray*

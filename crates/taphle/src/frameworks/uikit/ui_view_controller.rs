@@ -9,6 +9,7 @@
 //! - [View Controller Programming Guide for iOS (Legacy)](https://developer.apple.com/library/archive/documentation/WindowsViews/Conceptual/ViewControllerPGforiOSLegacy/BasicViewControllers/BasicViewControllers.html)
 //! - [Presenting a View Controller Modally (Legacy)](https://developer.apple.com/library/archive/documentation/WindowsViews/Conceptual/ViewControllerPGforiOSLegacy/ModalViewControllers/ModalViewControllers.html)
 
+use crate::abi::CallFromHost;
 use crate::frameworks::core_graphics::CGRect;
 use crate::frameworks::foundation::ns_objc_runtime::NSStringFromClass;
 use crate::frameworks::foundation::ns_string::{from_rust_string, get_static_str, to_rust_string};
@@ -20,8 +21,8 @@ use crate::frameworks::uikit::ui_application::{
 };
 use crate::frameworks::uikit::ui_view::set_view_controller;
 use crate::objc::{
-    id, msg, msg_class, nil, objc_classes, release, retain, todo_objc_setter, Class, ClassExports,
-    HostObject, NSZonePtr,
+    block_invoke_function, id, msg, msg_class, nil, objc_classes, release, retain,
+    todo_objc_setter, Class, ClassExports, HostObject, NSZonePtr,
 };
 use crate::window::DeviceOrientation;
 use crate::Environment;
@@ -373,6 +374,25 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc
         .borrow::<UIViewControllerHostObject>(this)
         .modal_view_controller
+}
+
+- (())presentViewController:(id)controller
+                   animated:(bool)animated
+                 completion:(id)completion { // void (^)(void)
+    () = msg![env; this presentModalViewController:controller animated:animated];
+    if completion != nil {
+        let invoke = block_invoke_function(env, completion);
+        () = invoke.call_from_host(env, (completion,));
+    }
+}
+
+- (())dismissViewControllerAnimated:(bool)animated
+                         completion:(id)completion { // void (^)(void)
+    () = msg![env; this dismissModalViewControllerAnimated:animated];
+    if completion != nil {
+        let invoke = block_invoke_function(env, completion);
+        () = invoke.call_from_host(env, (completion,));
+    }
 }
 
 - (())presentModalViewController:(id)modal_view_controller

@@ -22,6 +22,31 @@ const NSURLErrorDomain: &str = "NSURLErrorDomain";
 const NSErrorFailingURLStringKey: &str = "NSErrorFailingURLStringKey";
 
 pub const CONSTANTS: ConstantExports = &[
+    ("_NSURLErrorKey", HostConstant::NSString("NSURLErrorKey")),
+    (
+        "_NSURLAuthenticationMethodDefault",
+        HostConstant::NSString("NSURLAuthenticationMethodDefault"),
+    ),
+    (
+        "_NSURLAuthenticationMethodServerTrust",
+        HostConstant::NSString("NSURLAuthenticationMethodServerTrust"),
+    ),
+    (
+        "_NSURLProtectionSpaceHTTPProxy",
+        HostConstant::NSString("NSURLProtectionSpaceHTTPProxy"),
+    ),
+    (
+        "_NSFileCreationDate",
+        HostConstant::NSString("NSFileCreationDate"),
+    ),
+    (
+        "_NSUbiquitousKeyValueStoreChangeReasonKey",
+        HostConstant::NSString("NSUbiquitousKeyValueStoreChangeReasonKey"),
+    ),
+    (
+        "_NSUbiquitousKeyValueStoreChangedKeysKey",
+        HostConstant::NSString("NSUbiquitousKeyValueStoreChangedKeysKey"),
+    ),
     (
         "_NSURLErrorDomain",
         HostConstant::NSString(NSURLErrorDomain),
