@@ -17,6 +17,7 @@ use crate::frameworks::core_foundation::cf_number::{
 };
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_keyed_archiver::get_value_to_encode_for_current_key;
+use crate::frameworks::foundation::ns_method_signature::value_encoding_size;
 use crate::frameworks::foundation::NSInteger;
 use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr};
 use crate::objc::{
@@ -34,6 +35,8 @@ pub struct State {
 
 #[derive(Debug)]
 pub(super) enum NSValueHostObject {
+    /// Any other type, from `valueWithBytes:objCType:`: the raw guest bytes.
+    Bytes(Vec<u8>),
     CGPoint(CGPoint),
     CGSize(CGSize),
     CGRect(CGRect),
@@ -47,6 +50,30 @@ pub(super) enum NSValueHostObject {
     NonretainedObject(id),
 }
 impl HostObject for NSValueHostObject {}
+
+/// The contents of a value in a form that can be compared and hashed.
+fn value_bytes(value: &NSValueHostObject) -> Vec<u8> {
+    fn floats(values: &[f32]) -> Vec<u8> {
+        values
+            .iter()
+            // Adding zero makes negative zero equal to zero.
+            .flat_map(|value| (value + 0.0).to_le_bytes())
+            .collect()
+    }
+    match value {
+        NSValueHostObject::Bytes(bytes) => bytes.clone(),
+        NSValueHostObject::NonretainedObject(object) => object.to_bits().to_le_bytes().to_vec(),
+        &NSValueHostObject::CGPoint(CGPoint { x, y }) => floats(&[x, y]),
+        &NSValueHostObject::CGSize(CGSize { width, height }) => floats(&[width, height]),
+        &NSValueHostObject::CGRect(CGRect { origin, size }) => {
+            floats(&[origin.x, origin.y, size.width, size.height])
+        }
+        &NSValueHostObject::CATransform3D(transform) => {
+            let elements: [f32; 16] = unsafe { std::mem::transmute(transform) };
+            floats(&elements)
+        }
+    }
+}
 
 macro_rules! impl_AsValue {
     ($method_name:tt, $typ:tt) => {
@@ -164,6 +191,28 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_class![env; NSNumber numberWithUnsignedInt:(ptr.to_bits())]
 }
 
++ (id)valueWithBytes:(ConstVoidPtr)bytes objCType:(ConstPtr<u8>)objc_type {
+    let encoding = env.mem.cstr_at(objc_type).to_vec();
+    if encoding.starts_with(b"{CGPoint=") {
+        let value: CGPoint = env.mem.read(bytes.cast());
+        return msg![env; this valueWithCGPoint:value];
+    } else if encoding.starts_with(b"{CGSize=") {
+        let value: CGSize = env.mem.read(bytes.cast());
+        return msg![env; this valueWithCGSize:value];
+    } else if encoding.starts_with(b"{CGRect=") {
+        let value: CGRect = env.mem.read(bytes.cast());
+        return msg![env; this valueWithCGRect:value];
+    }
+    let size = value_encoding_size(&mut std::str::from_utf8(&encoding).unwrap());
+    let data = env.mem.bytes_at(bytes.cast(), size).to_vec();
+    let host_object = Box::new(NSValueHostObject::Bytes(data));
+    let new = env.objc.alloc_object(this, host_object, &mut env.mem);
+    autorelease(env, new)
+}
++ (id)value:(ConstVoidPtr)bytes withObjCType:(ConstPtr<u8>)objc_type {
+    msg![env; this valueWithBytes:bytes objCType:objc_type]
+}
+
 + (id)valueWithNonretainedObject:(id)object {
     let host_object = Box::new(NSValueHostObject::NonretainedObject(object));
     let new = env.objc.alloc_object(this, host_object, &mut env.mem);
@@ -192,6 +241,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = Box::new(NSValueHostObject::CATransform3D(value));
     let new = env.objc.alloc_object(this, host_object, &mut env.mem);
     autorelease(env, new)
+}
+
+- (())getValue:(MutVoidPtr)buffer {
+    if let NSValueHostObject::Bytes(data) = env.objc.borrow::<NSValueHostObject>(this) {
+        let data = data.clone();
+        env.mem
+            .bytes_at_mut(buffer.cast(), data.len().try_into().unwrap())
+            .copy_from_slice(&data);
+        return;
+    }
+    match *env.objc.borrow::<NSValueHostObject>(this) {
+        NSValueHostObject::CGPoint(x) => env.mem.write(buffer.cast(), x),
+        NSValueHostObject::CGSize(x) => env.mem.write(buffer.cast(), x),
+        NSValueHostObject::CGRect(x) => env.mem.write(buffer.cast(), x),
+        NSValueHostObject::NonretainedObject(x) => env.mem.write(buffer.cast(), x),
+        _ => unimplemented!(),
+    }
 }
 
 - (CATransform3D)CATransform3DValue {
@@ -226,6 +292,44 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+// The names these have in the macOS version of Foundation. They exist on iOS
+// too, if undocumented, and apps use them.
+- (CGPoint)pointValue {
+    msg![env; this CGPointValue]
+}
+- (CGSize)sizeValue {
+    msg![env; this CGSizeValue]
+}
+- (CGRect)rectValue {
+    msg![env; this CGRectValue]
+}
+
+// Values are commonly used as dictionary keys.
+- (NSUInteger)hash {
+    let bytes = value_bytes(env.objc.borrow::<NSValueHostObject>(this));
+    super::hash_helper(&bytes)
+}
+- (bool)isEqual:(id)other {
+    if this == other {
+        return true;
+    }
+    if other == nil {
+        return false;
+    }
+    let class: Class = msg![env; this class];
+    let other_class: Class = msg![env; other class];
+    if class != other_class {
+        return false;
+    }
+    let value = env.objc.borrow::<NSValueHostObject>(this);
+    let other_value = env.objc.borrow::<NSValueHostObject>(other);
+    std::mem::discriminant(value) == std::mem::discriminant(other_value)
+        && value_bytes(value) == value_bytes(other_value)
+}
+- (bool)isEqualToValue:(id)other {
+    msg![env; this isEqual:other]
+}
+
 - (id)nonretainedObjectValue {
     let host_object = env.objc.borrow::<NSValueHostObject>(this);
     match host_object {
@@ -240,6 +344,14 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (MutVoidPtr)pointerValue {
+    if let Some(NSValueHostObject::Bytes(bytes)) = env
+        .objc
+        .get_host_object(this)
+        .and_then(|object| object.as_any().downcast_ref())
+    {
+        let bytes: [u8; 4] = bytes.as_slice().try_into().unwrap();
+        return MutVoidPtr::from_bits(u32::from_le_bytes(bytes));
+    }
     let class: Class = msg![env; this class];
     assert!(class == env.objc.get_known_class("NSNumber", &mut env.mem));
     // According to the docs, `If the value object was not created to hold
@@ -362,6 +474,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)numberWithUnsignedChar:(u8)value {
+    // Foundation stores these as a wider type too: there is no unsigned char
+    // case among the CFNumber types.
+    msg![env; this numberWithShort:(value as i16)]
+}
+
 + (id)numberWithChar:(i8)value {
     // TODO: for greater efficiency we could return a static-lifetime value
 
@@ -393,7 +511,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         NSNumberHostObject::Int(i) => ("NS.intval", plist::Value::Integer((*i).into())),
         NSNumberHostObject::Double(d) => ("NS.dblval", plist::Value::Real(*d)),
         NSNumberHostObject::Bool(b) => ("NS.boolval", plist::Value::Boolean(*b)),
-        _ => unimplemented!("{:?}", host_object)
+        NSNumberHostObject::Float(f) => ("NS.dblval", plist::Value::Real((*f).into())),
+        NSNumberHostObject::UnsignedLongLong(i) => ("NS.intval", plist::Value::Integer((*i).into())),
+        // All the remaining types fit in a signed 64-bit integer.
+        _ => ("NS.intval", plist::Value::Integer(host_object.as_long_long().into())),
     };
 
     let scope = get_value_to_encode_for_current_key(env, coder);

@@ -36,6 +36,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<NSDateFormatterHostObject>(this).date_format = Some(date_format);
 }
 
+- (())setLocale:(id)_locale {
+    // TODO: only the numeric patterns below are supported, and those look the
+    // same in every locale tapHLE has been used with.
+}
+
+- (())setTimeZone:(id)_time_zone {
+    // TODO: dates are always formatted in GMT.
+}
+
 - (id)stringFromDate:(id)date {
     let &NSDateFormatterHostObject {
         date_format
@@ -60,11 +69,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     format = format.replace("mm", format!("{minute:02}").as_str());
     format = format.replace("ss", format!("{second:02}").as_str());
 
+    // Text between apostrophes is copied literally, for example the T in
+    // yyyy-MM-dd'T'HH:mm:ss.
+    let mut literal_format = String::with_capacity(format.len());
+    let mut in_quotes = false;
     for c in format.chars() {
-        if let pattern @ ('A'..='Z' | 'a'..='z') = c {
-            unimplemented!("date string contains unsubstituted format pattern: {pattern}");
+        if c == '\'' {
+            in_quotes = !in_quotes;
+        } else {
+            if !in_quotes && c.is_ascii_alphabetic() {
+                log_once!("TODO: unsupported pattern in a date format, copying it literally");
+            }
+            literal_format.push(c);
         }
     }
+    format = literal_format;
     log_dbg!("date_format after: {:?}", format);
 
     let res = ns_string::from_rust_string(env, format);

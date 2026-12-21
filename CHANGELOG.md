@@ -2,6 +2,14 @@
 
 ## Unreleased for 0.2.4
 
+- Mittens 1.1 is playable. It needed message forwarding, block operations and
+  operations that finish on a thread of their own, archives whose objects refer
+  back to each other, tap gesture recognizers, and app classes that implement
+  their own kind of array. Its intro videos are skipped, and its sound effects
+  are silent because they use AAC-ELD, which tapHLE cannot decode yet.
+
+- Apps that bring their own font files get those instead of a substitute.
+
 - Isolate guest framebuffer and renderbuffer names from native window objects,
   fixing black output caused by host-dependent graphics object allocation.
 

@@ -50,6 +50,7 @@ pub const SYSTEM_VERSION: &str = system_version!();
 /// a version parser reads.
 pub const OPERATING_SYSTEM_VERSION_STRING: &str = concat!("Version ", system_version!());
 
+pub mod ad_support;
 pub mod audio_toolbox;
 pub mod avfoundation;
 pub mod carbon_core;

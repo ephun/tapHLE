@@ -20,6 +20,7 @@ pub mod ui_device;
 pub mod ui_event;
 pub mod ui_font;
 pub mod ui_geometry;
+pub mod ui_gesture_recognizer;
 pub mod ui_graphics;
 pub mod ui_image;
 pub mod ui_image_picker_controller;
@@ -51,6 +52,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ui_pasteboard::CLASSES,
         ui_responder::CLASSES,
         ui_screen::CLASSES,
+        ui_gesture_recognizer::CLASSES,
         ui_touch::CLASSES,
         ui_view::CLASSES,
         ui_view::ui_action_sheet::CLASSES,
@@ -86,6 +88,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
     function_exports: &[
         ui_application::FUNCTIONS,
         ui_geometry::FUNCTIONS,
+        ui_image::FUNCTIONS,
         ui_graphics::FUNCTIONS,
     ],
 };

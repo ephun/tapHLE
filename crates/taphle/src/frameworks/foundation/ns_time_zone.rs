@@ -39,6 +39,20 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)timeZoneWithAbbreviation:(id)abbreviation {
+    if abbreviation == nil {
+        return nil;
+    }
+
+    let text = ns_string::to_rust_string(env, abbreviation);
+    let name: id = match text.as_ref() {
+        "UTC" | "GMT" => ns_string::get_static_str(env, "GMT"),
+        _ => abbreviation,
+    };
+
+    msg![env; this timeZoneWithName:name]
+}
+
 + (id)localTimeZone {
     // According to docs, `localTimeZone` is not cached in contrast to
     // `systemTimeZone`

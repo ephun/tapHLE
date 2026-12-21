@@ -7,6 +7,7 @@
 
 use super::ns_string::{from_rust_string, to_rust_string};
 use super::{NSRange, NSUInteger};
+use crate::frameworks::foundation::ns_keyed_archiver::get_value_to_encode_for_current_key;
 use crate::frameworks::foundation::ns_keyed_unarchiver::decode_current_data;
 use crate::fs::GuestPath;
 use crate::mem::{ConstPtr, ConstVoidPtr, MutPtr, MutVoidPtr, Ptr};
@@ -250,6 +251,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, this);
     // Note: Assuming NSKeyedUnarchiver as coder here
     decode_current_data(env, coder, /* is_mutable: */ true)
+}
+
+- (())encodeWithCoder:(id)coder {
+    // Note: Assuming NSKeyedArchiver as coder here
+    let bytes = to_rust_slice(env, this).to_vec();
+    let scope = get_value_to_encode_for_current_key(env, coder);
+    scope.insert("NS.data".into(), plist::Value::Data(bytes));
 }
 
 - (id)mutableCopyWithZone:(NSZonePtr)_zone {

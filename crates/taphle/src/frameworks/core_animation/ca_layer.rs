@@ -649,6 +649,25 @@ pub const CLASSES: ClassExports = objc_classes! {
         return;
     }
 
+    // A view that does no drawing of its own has no backing store. Giving it a
+    // blank one is not just wasteful: views are opaque by default, so it would
+    // cover everything behind the view.
+    let ui_view_class = env.objc.get_known_class("UIView", &mut env.mem);
+    if env.objc.class_is_subclass_of(delegate_class, ui_view_class) {
+        let overrides = ["drawRect:", "drawLayer:inContext:"].iter().any(|name| {
+            env.objc.lookup_selector(name).is_some_and(|selector| {
+                env.objc.class_overrides_method_of_superclass(
+                    delegate_class,
+                    selector,
+                    ui_view_class,
+                )
+            })
+        });
+        if !overrides {
+            return;
+        }
+    }
+
     let &mut CALayerHostObject {
         cg_context,
         ref mut gles_texture_is_up_to_date,

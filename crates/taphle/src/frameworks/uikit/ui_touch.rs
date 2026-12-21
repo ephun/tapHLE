@@ -6,6 +6,7 @@
 //! `UITouch`.
 
 use super::ui_event;
+use super::ui_gesture_recognizer;
 use crate::frameworks::core_graphics::{CGPoint, CGRect};
 use crate::frameworks::foundation::{NSInteger, NSTimeInterval, NSUInteger};
 use crate::mem::MutVoidPtr;
@@ -40,6 +41,8 @@ pub(super) struct UITouchHostObject {
     pub(super) window: id,
     /// Relative to the screen
     location: CGPoint,
+    /// Where the finger first went down, relative to the screen
+    start_location: CGPoint,
     /// Relative to the screen
     previous_location: CGPoint,
     timestamp: NSTimeInterval,
@@ -58,6 +61,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         view: nil,
         window: nil,
         location: CGPoint { x: 0.0, y: 0.0 },
+        start_location: CGPoint { x: 0.0, y: 0.0 },
         previous_location: CGPoint { x: 0.0, y: 0.0 },
         timestamp: 0.0,
         phase: UITouchPhaseBegan,
@@ -197,6 +201,7 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
             view: nil,
             window: nil,
             location,
+            start_location: location,
             previous_location: location,
             timestamp,
             phase: UITouchPhaseBegan,
@@ -520,6 +525,33 @@ fn handle_touches_up(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         release(env, touch); // only owner now should be the NSSet
     }
 
+    // Gesture recognizers get to see the touch if it was the only finger.
+    let touch_count: NSUInteger = msg![env; all_touches count];
+    let lone_touch: id = if touch_count == 1 {
+        msg![env; touches anyObject]
+    } else {
+        nil
+    };
+    let possible_tap = if lone_touch == nil {
+        None
+    } else {
+        let &UITouchHostObject {
+            view,
+            window,
+            start_location,
+            location,
+            ..
+        } = env.objc.borrow(lone_touch);
+        if view == nil {
+            None
+        } else {
+            retain(env, view);
+            let start: CGPoint = msg![env; window convertPoint:start_location fromWindow:nil];
+            let end: CGPoint = msg![env; window convertPoint:location fromWindow:nil];
+            Some((view, start, end))
+        }
+    };
+
     let event = event_for_current_touches(env, all_touches);
 
     for (view, touches) in view_touches {
@@ -530,6 +562,11 @@ fn handle_touches_up(env: &mut Environment, map: HashMap<FingerId, Coords>) {
             event
         );
         let _: () = msg![env; view touchesEnded:touches withEvent:event];
+    }
+
+    if let Some((view, start, end)) = possible_tap {
+        ui_gesture_recognizer::handle_possible_tap(env, view, start, end);
+        release(env, view);
     }
 
     release_event_if_no_touches_remain(env);

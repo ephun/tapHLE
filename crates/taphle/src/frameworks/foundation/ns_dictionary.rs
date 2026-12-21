@@ -7,7 +7,8 @@
 
 use super::ns_array::ArrayHostObject;
 use super::ns_property_list_serialization::{
-    deserialize_plist_from_file, NSPropertyListBinaryFormat_v1_0,
+    deserialize_plist_from_file, deserialize_plist_from_file_with_options,
+    NSPropertyListBinaryFormat_v1_0, NSPropertyListMutableContainers,
 };
 use super::ns_string::{from_rust_string, get_static_str, to_rust_string};
 use super::{
@@ -700,6 +701,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
+- (())removeObjectsForKeys:(id)keys { // NSArray*
+    let count: NSUInteger = msg![env; keys count];
+    for i in 0..count {
+        let key: id = msg![env; keys objectAtIndex:i];
+        () = msg![env; this removeObjectForKey:key];
+    }
+}
+
 // These probably comes from some category related to plists.
 - (id)initWithContentsOfFile:(id)path { // NSString*
     release(env, this);
@@ -711,10 +720,11 @@ pub const CLASSES: ClassExports = objc_classes! {
         return nil;
     }
     let path = ns_string::to_rust_string(env, path);
-    let tmp = deserialize_plist_from_file(
+    let tmp = deserialize_plist_from_file_with_options(
         env,
         GuestPath::new(&path),
-        /* array_expected: */ false
+        /* array_expected: */ false,
+        NSPropertyListMutableContainers,
     );
     if tmp == nil {
         return nil;
@@ -728,7 +738,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (id)initWithContentsOfURL:(id)url { // NSURL*
     release(env, this);
     let path = ns_url::to_rust_path(env, url);
-    let tmp = deserialize_plist_from_file(env, &path, /* array_expected: */ false);
+    let tmp = deserialize_plist_from_file_with_options(env, &path, /* array_expected: */ false, NSPropertyListMutableContainers);
     if tmp == nil {
         return nil;
     }
@@ -1110,16 +1120,28 @@ pub const CLASSES: ClassExports = objc_classes! {
 // our custom init, not a part of API
 - (id)initWithKeyCallbacks:(ConstPtr<CFDictionaryKeyCallBacks>)key_callbacks
          andValueCallbacks:(ConstPtr<CFDictionaryValueCallBacks>)value_callbacks {
+    // Either may be null on its own, for example when the keys are arbitrary
+    // pointers but the values are objects to be retained.
+    let host_object = env.objc.borrow_mut::<CFDictionaryHostObject>(this);
     if !key_callbacks.is_null() {
-        assert!(!value_callbacks.is_null());
-        let host_object = env.objc.borrow_mut::<CFDictionaryHostObject>(this);
         host_object.key_callbacks = env.mem.read(key_callbacks);
+    }
+    if !value_callbacks.is_null() {
         host_object.value_callbacks = env.mem.read(value_callbacks);
-    };
+    }
     this
 }
 
 - (())dealloc {
+    let mut host_obj: CFDictionaryHostObject = std::mem::take(env.objc.borrow_mut(this));
+    let entries: Vec<(id, id)> = std::mem::take(&mut host_obj.superclass.map)
+        .into_values()
+        .flatten()
+        .collect();
+    for (key, value) in entries {
+        host_obj.release_key(env, key);
+        host_obj.release_value(env, value);
+    }
     env.objc.dealloc_object(this, &mut env.mem)
 }
 

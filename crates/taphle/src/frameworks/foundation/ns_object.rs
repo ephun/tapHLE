@@ -18,6 +18,7 @@
 use super::ns_string::{from_rust_string, to_rust_string};
 use super::{ns_dictionary, NSTimeInterval, NSUInteger};
 use crate::dyld::{export_c_func, ConstantExports, FunctionExports, HostConstant};
+use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_run_loop::{
     add_perform_request, cancel_all_perform_requests_for_target, cancel_perform_requests,
 };
@@ -25,8 +26,9 @@ use crate::frameworks::foundation::ns_thread::detach_new_thread_inner;
 use crate::libc::semaphore::{host_destroy_semaphore, sem_wait};
 use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr, Ptr};
 use crate::objc::{
-    autorelease, id, msg, msg_class, msg_send, msg_send_no_type_checking, nil, objc_classes,
-    release, retain, Class, ClassExports, NSZonePtr, ObjC, TrivialHostObject, IMP, SEL,
+    autorelease, id, msg, msg_class, msg_send, msg_send_no_type_checking, msg_send_super2, nil,
+    objc_classes, objc_super, release, retain, Class, ClassExports, NSZonePtr, ObjC,
+    TrivialHostObject, IMP, SEL,
 };
 use crate::Environment;
 
@@ -191,6 +193,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("[{:?} release]", this);
     if env.objc.decrement_refcount(this) {
         () = msg![env; this dealloc];
+        for value in env.objc.take_associated_objects(this) {
+            release(env, value);
+        }
     }
 }
 - (id)autorelease {
@@ -213,6 +218,13 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (bool)isKindOfClass:(Class)class {
     let this_class: Class = msg![env; this class];
     env.objc.class_is_subclass_of(this_class, class)
+}
+
+- (id)description {
+    let class = ObjC::read_isa(this, &env.mem);
+    let text = format!("<{}: {:#x}>", env.objc.get_class_name(class), this.to_bits());
+    let text = from_rust_string(env, text);
+    autorelease(env, text)
 }
 
 - (NSUInteger)hash {
@@ -796,7 +808,22 @@ fn kvc_set_unwrapped_scalar(env: &mut Environment, this: id, setter: SEL, value:
             let v: i64 = msg![env; value longLongValue];
             () = msg_send(env, (this, setter, v));
         }
-        // '@' (object), '{' (struct), '^' (pointer), etc.: not a scalar we
+        b'{' => match kvc_struct_name(env, this, setter).as_deref() {
+            Some("CGPoint") => {
+                let v: CGPoint = msg![env; value CGPointValue];
+                () = msg_send(env, (this, setter, v));
+            }
+            Some("CGSize") => {
+                let v: CGSize = msg![env; value CGSizeValue];
+                () = msg_send(env, (this, setter, v));
+            }
+            Some("CGRect") => {
+                let v: CGRect = msg![env; value CGRectValue];
+                () = msg_send(env, (this, setter, v));
+            }
+            name => unimplemented!("Key-value coding setter for struct {name:?}"),
+        },
+        // '@' (object), '^' (pointer), etc.: not a scalar we
         // unwrap; let the caller pass the boxed value through.
         _ => return false,
     }
@@ -808,6 +835,9 @@ fn kvc_set_unwrapped_scalar(env: &mut Environment, this: id, setter: SEL, value:
 /// a host-implemented method: see `class_get_method_signature`).
 fn kvc_setter_arg_type(env: &Environment, this: id, setter: SEL) -> Option<u8> {
     let class = ObjC::read_isa(this, &env.mem);
+    if let Some(encoding) = env.objc.host_setter_encoding(class, setter) {
+        return encoding.bytes().next();
+    }
     let signature = *env.objc.class_get_method_signature(class, setter)?;
     let signature = env.mem.cstr_at_utf8(signature).ok()?;
     // A method type encoding is <return><self@><cmd:><arg…> with a numeric byte
@@ -824,6 +854,26 @@ fn kvc_setter_arg_type(env: &Environment, this: id, setter: SEL) -> Option<u8> {
         i += 1;
     }
     tokens.get(i).copied()
+}
+
+/// Key-Value Coding helper: the name of the first struct type mentioned in a
+/// method's type encoding, e.g. `CGPoint` for `{CGPoint=ff}8@0:4`.
+fn kvc_struct_name(env: &Environment, this: id, selector: SEL) -> Option<String> {
+    let class = ObjC::read_isa(this, &env.mem);
+    let host_encoding = env
+        .objc
+        .host_getter_encoding(class, selector)
+        .or_else(|| env.objc.host_setter_encoding(class, selector));
+    let signature = match host_encoding {
+        Some(encoding) => encoding,
+        None => {
+            let signature = *env.objc.class_get_method_signature(class, selector)?;
+            env.mem.cstr_at_utf8(signature).ok()?
+        }
+    };
+    let (_, rest) = signature.split_once('{')?;
+    let (name, _) = rest.split_once('=')?;
+    Some(name.to_string())
 }
 
 /// Key-Value Coding helper: invoke `getter` and return its result as an object,
@@ -856,8 +906,12 @@ fn kvc_get_boxed_value(env: &mut Environment, this: id, getter: SEL) -> id {
             tokens.get(i).copied()
         })
         // Host methods have no recorded signature (see
-        // `class_get_method_signature`), and a KVC accessor implemented in the
-        // host is an object-returning Foundation getter.
+        // `class_get_method_signature`), but we know their Rust types.
+        .or_else(|| {
+            env.objc
+                .host_getter_encoding(class, getter)
+                .and_then(|encoding| encoding.bytes().next())
+        })
         .unwrap_or(b'@');
 
     // See `impl GuestRet` in abi.rs: scalar results (including `f32`/`f64`)
@@ -892,9 +946,23 @@ fn kvc_get_boxed_value(env: &mut Environment, this: id, getter: SEL) -> id {
             msg_class![env; NSNumber numberWithLongLong:v]
         }
         b'v' => nil,
-        // '{' (struct) would need NSValue boxing through the struct-return
-        // calling convention, and '^' (pointer) needs valueWithPointer:.
-        // Neither is reached yet, and guessing would corrupt the result.
+        b'{' => match kvc_struct_name(env, this, getter).as_deref() {
+            Some("CGPoint") => {
+                let v: CGPoint = msg_send(env, (this, getter));
+                msg_class![env; NSValue valueWithCGPoint:v]
+            }
+            Some("CGSize") => {
+                let v: CGSize = msg_send(env, (this, getter));
+                msg_class![env; NSValue valueWithCGSize:v]
+            }
+            Some("CGRect") => {
+                let v: CGRect = msg_send(env, (this, getter));
+                msg_class![env; NSValue valueWithCGRect:v]
+            }
+            name => unimplemented!("Key-value coding getter for struct {name:?}"),
+        },
+        // '^' (pointer) needs valueWithPointer:. It is not reached yet, and
+        // guessing would corrupt the result.
         _ => unimplemented!(
             "Key-value coding getter {:?} on class {:?} returns unsupported type {:?}",
             getter.as_str(&env.mem),
@@ -934,7 +1002,32 @@ fn NSAllocateObject(
             extra_bytes
         );
     }
-    msg![env; class allocWithZone:zone]
+    // This is the primitive that `+allocWithZone:` is built on, so an app's own
+    // override must not be called: overrides commonly call this function (a
+    // class cluster's does), which would recurse forever. Use the closest host
+    // implementation, which knows what host object the class needs.
+    let selector = env.objc.lookup_selector("allocWithZone:").unwrap();
+    let mut search = ObjC::read_isa(class, &env.mem);
+    let mut overrider = nil;
+    while search != nil {
+        if env.objc.class_has_uninherited_method(search, selector) {
+            match env.objc.class_get_method_implementation(search, selector) {
+                Some(IMP::Host(_)) => break,
+                _ => overrider = search,
+            }
+        }
+        search = env.objc.class_get_superclass(search);
+    }
+    if overrider == nil {
+        return msg![env; class allocWithZone:zone];
+    }
+    let super_arg = env.mem.alloc_and_write(objc_super {
+        receiver: class,
+        class: overrider,
+    });
+    let new: id = msg_send_super2(env, (super_arg.cast_const(), selector, zone));
+    env.mem.free(super_arg.cast());
+    new
 }
 
 fn NSDeallocateObject(env: &mut Environment, object: id) {

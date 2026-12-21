@@ -106,6 +106,38 @@ pub const CLASSES: ClassExports = objc_classes! {
     scope.insert(key, Value::Integer(val.into()));
 }
 
+- (())encodeInt32:(i32)val
+           forKey:(id)key {
+    let key = normalize_key(env, key);
+    let scope = get_value_to_encode_for_current_key(env, this);
+    assert!(!scope.contains_key(&key));
+    scope.insert(key, Value::Integer(val.into()));
+}
+
+- (())encodeInt64:(i64)val
+           forKey:(id)key {
+    let key = normalize_key(env, key);
+    let scope = get_value_to_encode_for_current_key(env, this);
+    assert!(!scope.contains_key(&key));
+    scope.insert(key, Value::Integer(val.into()));
+}
+
+- (())encodeInteger:(i32)val
+             forKey:(id)key {
+    let key = normalize_key(env, key);
+    let scope = get_value_to_encode_for_current_key(env, this);
+    assert!(!scope.contains_key(&key));
+    scope.insert(key, Value::Integer(val.into()));
+}
+
+- (())encodeBool:(bool)val
+          forKey:(id)key {
+    let key = normalize_key(env, key);
+    let scope = get_value_to_encode_for_current_key(env, this);
+    assert!(!scope.contains_key(&key));
+    scope.insert(key, Value::Boolean(val));
+}
+
 - (())encodeDouble:(f64)val
             forKey:(id)key {
     let key = normalize_key(env, key);
@@ -235,6 +267,10 @@ pub fn encode_object(env: &mut Environment, archiver: id, object: id) -> Uid {
             .push(Dictionary::new().into());
         let len = host_object.plist["$objects"].as_array().unwrap().len();
         let new_uid = Uid::new(len as u64 - 1);
+        // Register it before encoding its contents: object graphs commonly have
+        // cycles (a child referring to its parent), which must end up as
+        // references to this entry instead of encoding the object again.
+        host_object.already_archived.insert(object, new_uid);
         if object == class {
             // If the class selector returns itself, we're encoding a Class
             let mut classname = None;
@@ -288,8 +324,6 @@ pub fn encode_object(env: &mut Environment, archiver: id, object: id) -> Uid {
                 .borrow_mut::<NSKeyedArchiverHostObject>(archiver)
                 .current_key = previous_key;
         }
-        let host_object = env.objc.borrow_mut::<NSKeyedArchiverHostObject>(archiver);
-        host_object.already_archived.insert(object, new_uid);
         new_uid
     }
 }

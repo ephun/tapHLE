@@ -5,6 +5,7 @@
  */
 //! `Mach-O` related functions.
 
+use crate::abi::GuestFunction;
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::mem::{ConstVoidPtr, GuestUSize, MutPtr, Ptr};
 use crate::Environment;
@@ -89,10 +90,45 @@ fn _dyld_get_image_vmaddr_slide(_env: &mut Environment, _image_index: u32) -> Gu
     0
 }
 
+/// Returns the name of a loaded Mach-O image.
+fn _dyld_get_image_name(env: &mut Environment, image_index: u32) -> ConstVoidPtr {
+    match env.bins.get(image_index as usize) {
+        Some(bin) => env
+            .mem
+            .alloc_and_write_cstr(bin.name.as_bytes())
+            .cast_const()
+            .cast_void(),
+        None => Ptr::null(),
+    }
+}
+
+/// `_dyld_register_func_for_add_image` - asks dyld to call a function whenever
+/// an image is loaded (and, in the real dyld, once for each image already
+/// loaded). Crash reporters and analytics libraries use it to learn which
+/// images exist.
+///
+/// tapHLE does not call the function. Nothing is loaded after startup, and the
+/// libraries that register one can still run without having been told about the
+/// images. If an app turns out to depend on the callback, this is the place to
+/// call it for each entry of `env.bins`.
+fn _dyld_register_func_for_add_image(_env: &mut Environment, func: GuestFunction) {
+    log!(
+        "TODO: _dyld_register_func_for_add_image({:?}): callback is never called",
+        func
+    );
+}
+
+/// `_dyld_register_func_for_remove_image` - the counterpart of the function
+/// above. Images are never unloaded in tapHLE, so the callback is never due.
+fn _dyld_register_func_for_remove_image(_env: &mut Environment, _func: GuestFunction) {}
+
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(_dyld_get_image_vmaddr_slide(_)),
     export_c_func!(_dyld_image_count()),
+    export_c_func!(_dyld_register_func_for_add_image(_)),
+    export_c_func!(_dyld_register_func_for_remove_image(_)),
     export_c_func!(_dyld_get_image_header(_)),
+    export_c_func!(_dyld_get_image_name(_)),
     export_c_func!(get_end()),
     export_c_func!(get_etext()),
     export_c_func!(_NSGetExecutablePath(_, _)),

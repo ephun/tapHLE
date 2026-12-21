@@ -18,25 +18,94 @@ use crate::objc::{autorelease, id, objc_classes, ClassExports, HostObject};
 /// Size in bytes of a value with this Objective-C type encoding, as the guest
 /// lays it out.
 ///
-/// Only the leading character is inspected, which is all that is needed to size
-/// a scalar or a pointer. Aggregates are the exception and are rejected: a
-/// struct return does not come back in `r0` at all, it is written through a
-/// hidden pointer by `objc_msgSend_stret`, so sizing one here would produce a
-/// plausible buffer filled with the wrong bytes.
+/// Beware that a struct return of more than 4 bytes does not come back in `r0`
+/// at all: it is written through a hidden pointer by `objc_msgSend_stret`.
 pub(super) fn type_encoding_size(type_string: &str) -> GuestUSize {
     match type_string.as_bytes().first() {
         Some(b'v') => 0,
         Some(b'c' | b'C' | b'B') => 1,
         Some(b's' | b'S') => 2,
         Some(b'q' | b'Q' | b'd') => 8,
-        Some(b'{' | b'(' | b'[') => {
-            unimplemented!("Size of aggregate type encoding {type_string:?}")
-        }
+        Some(b'{' | b'(' | b'[') => value_encoding_size(&mut &*type_string),
         // Every remaining encoding tapHLE can see is one guest word: the
         // integer types, float, object, class, selector and every pointer.
         Some(_) => 4,
         None => 0,
     }
+}
+
+/// Consume one type encoding from the front of the string, returning its size.
+/// Unlike [type_encoding_size] this handles structs, unions and arrays. On
+/// 32-bit iOS nothing is aligned to more than 4 bytes.
+pub fn value_encoding_size(encoding: &mut &str) -> GuestUSize {
+    fn walk(encoding: &mut &str) -> (GuestUSize, GuestUSize) {
+        *encoding = encoding.trim_start_matches(['r', 'n', 'N', 'o', 'O', 'R', 'V']);
+        let kind = encoding.chars().next();
+        match kind {
+            Some('{' | '(') => {
+                let close = if kind == Some('{') { '}' } else { ')' };
+                let body = encoding.find('=').expect("Opaque type in encoding");
+                *encoding = &encoding[body + 1..];
+                let (mut size, mut align) = (0, 1);
+                while !encoding.starts_with(close) {
+                    let (s, a) = walk(encoding);
+                    align = align.max(a);
+                    size = if close == '}' {
+                        GuestUSize::next_multiple_of(size, a) + s
+                    } else {
+                        size.max(s)
+                    };
+                }
+                *encoding = &encoding[1..];
+                (size.next_multiple_of(align), align)
+            }
+            Some('[') => {
+                let digits = encoding[1..].find(|c: char| !c.is_ascii_digit()).unwrap();
+                let count: GuestUSize = encoding[1..1 + digits].parse().unwrap();
+                *encoding = &encoding[1 + digits..];
+                let (size, align) = walk(encoding);
+                *encoding = &encoding[1..];
+                (size * count, align)
+            }
+            Some('^') => {
+                // The pointed-to type is only named, not laid out.
+                *encoding = &encoding[1..];
+                if encoding.starts_with(['{', '(', '[']) {
+                    let mut depth = 0;
+                    let end = encoding
+                        .find(|c: char| {
+                            depth += match c {
+                                '{' | '(' | '[' => 1,
+                                '}' | ')' | ']' => -1,
+                                _ => 0,
+                            };
+                            depth == 0
+                        })
+                        .unwrap();
+                    *encoding = &encoding[end + 1..];
+                } else {
+                    walk(encoding);
+                }
+                (4, 4)
+            }
+            Some('@') => {
+                *encoding = &encoding[1..];
+                if let Some(rest) = encoding.strip_prefix('?') {
+                    *encoding = rest; // block
+                } else if let Some(rest) = encoding.strip_prefix('"') {
+                    *encoding = rest.split_once('"').unwrap().1; // class name
+                }
+                (4, 4)
+            }
+            Some(_) => {
+                let size = type_encoding_size(encoding);
+                *encoding = &encoding[1..];
+                (size, size.clamp(1, 4))
+            }
+            None => (0, 1),
+        }
+    }
+    walk(encoding).0
 }
 
 struct NSMethodSignatureHostObject {
@@ -128,28 +197,59 @@ fn parse_signature(
 }
 
 fn parse_signature_inner(env: &mut Environment, curr: ConstPtr<u8>) -> (GuestUSize, u32, u32) {
-    let mut idx = 0;
-    let c = env.mem.read(curr);
-    match c {
-        b'^' => {
-            // pointer
-            let (scanned, read, size) = parse_signature_inner(env, curr + 1);
-            (scanned + 1, read + 1, size)
-        }
-        // Every scalar, object, class, selector and C-string encoding. They
-        // all parse identically — one character, then an optional decimal
-        // offset — so the set is listed in full rather than grown one crash at
-        // a time, which is how 'I' came to be missing while 'i' was present.
-        b'v' | b'@' | b'#' | b':' | b'*' | b'c' | b'C' | b'B' | b's' | b'S' | b'i' | b'I'
-        | b'l' | b'L' | b'q' | b'Q' | b'f' | b'd' => {
-            idx += 1;
-            let mut size = 0;
-            while let cc @ b'0'..=b'9' = env.mem.read(curr + idx) {
-                size = size * 10 + (cc - b'0') as u32;
-                idx += 1;
-            }
-            (idx, 1, size)
-        }
-        _ => unimplemented!("parse_signature_inner: {}", c as char),
+    // One type, then an optional decimal offset.
+    let encoding = env.mem.cstr_at_utf8(curr).unwrap();
+    let mut rest = encoding;
+    value_encoding_size(&mut rest);
+    let type_len = encoding.len() - rest.len();
+    let digits = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let offset = rest[..digits].parse().unwrap_or(0);
+    (
+        (type_len + digits).try_into().unwrap(),
+        type_len.try_into().unwrap(),
+        offset,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::value_encoding_size;
+
+    fn size(encoding: &str) -> u32 {
+        let mut rest = encoding;
+        let size = value_encoding_size(&mut rest);
+        assert_eq!(rest, "", "{encoding:?} was not consumed entirely");
+        size
+    }
+
+    #[test]
+    fn scalars_and_pointers() {
+        assert_eq!(size("v"), 0);
+        assert_eq!(size("c"), 1);
+        assert_eq!(size("f"), 4);
+        assert_eq!(size("d"), 8);
+        assert_eq!(size("r*"), 4);
+        assert_eq!(size("@?"), 4);
+        assert_eq!(size("@\"NSString\""), 4);
+        assert_eq!(size("^{CGPoint=ff}"), 4);
+    }
+
+    #[test]
+    fn aggregates() {
+        assert_eq!(size("{CGRect={CGPoint=ff}{CGSize=ff}}"), 16);
+        assert_eq!(size("{padded=cic}"), 12);
+        // Eight-byte values only have four-byte alignment on 32-bit iOS.
+        assert_eq!(size("{mixed=cd}"), 12);
+        assert_eq!(size("(union=cd)"), 8);
+        assert_eq!(size("[3{pair=sc}]"), 12);
+    }
+
+    #[test]
+    fn stops_after_one_value() {
+        let mut rest = "{CGPoint=ff}8@16";
+        assert_eq!(value_encoding_size(&mut rest), 8);
+        assert_eq!(rest, "8@16");
     }
 }

@@ -174,6 +174,30 @@ pub const CONSTANTS: ConstantExports = &[
             env.mem.alloc_and_write(num).cast_void().cast_const()
         }),
     ),
+    (
+        "_kCFNumberNaN",
+        HostConstant::Custom(|env| {
+            let num = msg_class![env; NSNumber alloc];
+            let num: id = msg![env; num initWithDouble:(f64::NAN)];
+            env.mem.alloc_and_write(num).cast_void().cast_const()
+        }),
+    ),
+    (
+        "_kCFNumberPositiveInfinity",
+        HostConstant::Custom(|env| {
+            let num = msg_class![env; NSNumber alloc];
+            let num: id = msg![env; num initWithDouble:(f64::INFINITY)];
+            env.mem.alloc_and_write(num).cast_void().cast_const()
+        }),
+    ),
+    (
+        "_kCFNumberNegativeInfinity",
+        HostConstant::Custom(|env| {
+            let num = msg_class![env; NSNumber alloc];
+            let num: id = msg![env; num initWithDouble:(f64::NEG_INFINITY)];
+            env.mem.alloc_and_write(num).cast_void().cast_const()
+        }),
+    ),
 ];
 
 pub const FUNCTIONS: FunctionExports = &[

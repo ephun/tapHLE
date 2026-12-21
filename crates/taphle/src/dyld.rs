@@ -569,9 +569,22 @@ impl Dyld {
                     trampoline_ptr
                 );
                 trampoline_ptr
-            } else if search_host_dylibs(|dylib| dylib.constant_exports, name).is_some() {
-                // Skip the constants from DYLD_INFO because we already
-                // handle the consts when reading the __nl_symbol_ptr section
+            } else if let Some((_, template)) =
+                search_host_dylibs(|dylib| dylib.constant_exports, name)
+            {
+                // Slots in __nl_symbol_ptr are linked below or later, so skip
+                // those here. Any other place that refers to a constant (for
+                // example the `isa` of a global block literal in __DATA, which
+                // points at `_NSConcreteGlobalBlock`) is not covered by that
+                // pass, and would be left unlinked, so link it later too.
+                let in_non_lazy_section = bin
+                    .get_section(SectionType::NonLazySymbolPointers)
+                    .is_some_and(|section| {
+                        (section.addr..section.addr + section.size).contains(&ptr_ptr.to_bits())
+                    });
+                if !in_non_lazy_section && offset == 0 {
+                    self.constants_to_link_later.push((ptr_ptr, template));
+                }
                 continue;
             } else {
                 unhandled_relocations

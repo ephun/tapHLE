@@ -14,7 +14,7 @@ use crate::environment::Environment;
 use crate::mem::MutPtr;
 use crate::objc::{
     autorelease, block_invoke_function, id, msg, msg_class, nil, objc_classes, release, retain,
-    ClassExports, HostObject, NSZonePtr,
+    ClassExports, HostObject, NSZonePtr, SEL,
 };
 
 /// Belongs to _tapHLE_NSSet
@@ -92,6 +92,20 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)setWithSet:(id)set { // NSSet *
+    let new: id = msg![env; this alloc];
+    let new: id = msg![env; new initWithSet:set];
+    autorelease(env, new)
+}
+
+- (id)initWithSet:(id)set { // NSSet *
+    if set == nil {
+        return msg![env; this init];
+    }
+    let objects: id = msg![env; set allObjects];
+    msg![env; this initWithArray:objects]
+}
+
 // NSCopying implementation
 - (id)copyWithZone:(NSZonePtr)_zone {
     retain(env, this)
@@ -122,6 +136,16 @@ pub const CLASSES: ClassExports = objc_classes! {
             return next;
         }
     }
+}
+
+- (())makeObjectsPerformSelector:(SEL)selector {
+    // -allObjects retains the objects, so they survive the set being mutated.
+    let objects: id = msg![env; this allObjects];
+    msg![env; objects makeObjectsPerformSelector:selector]
+}
+- (())makeObjectsPerformSelector:(SEL)selector withObject:(id)argument {
+    let objects: id = msg![env; this allObjects];
+    msg![env; objects makeObjectsPerformSelector:selector withObject:argument]
 }
 
 - (bool)containsObject:(id)object {

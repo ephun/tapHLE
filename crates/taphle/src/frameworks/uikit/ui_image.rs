@@ -5,6 +5,7 @@
  */
 //! `UIImage`.
 
+use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::core_graphics::cg_context::CGContextDrawImage;
 use crate::frameworks::core_graphics::cg_image::{
     self, CGImageGetHeight, CGImageGetWidth, CGImageRef, CGImageRelease, CGImageRetain,
@@ -59,6 +60,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithCGImage:cg_image];
     autorelease(env, new)
+}
+
++ (id)imageWithCGImage:(CGImageRef)cg_image
+                 scale:(f32)_scale // CGFloat, TODO: high-DPI support
+           orientation:(NSInteger)_orientation {
+    msg![env; this imageWithCGImage:cg_image]
 }
 
 + (id)imageNamed:(id)name { // NSString*
@@ -232,3 +239,95 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+/// Encode premultiplied 8-bit RGBA pixels (top-to-bottom rows, as stored in
+/// [crate::image::Image]) as a PNG file, which has straight alpha.
+fn encode_png(width: u32, height: u32, premultiplied_rgba: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
+    }
+
+    let row_len = width as usize * 4;
+    let mut raw = Vec::with_capacity((row_len + 1) * height as usize);
+    for row in premultiplied_rgba
+        .chunks_exact(row_len)
+        .take(height as usize)
+    {
+        raw.push(0); // filter type: none
+        for px in row.chunks_exact(4) {
+            let alpha = u32::from(px[3]);
+            // Fully transparent pixels have no colour to recover.
+            raw.extend(px[..3].iter().map(|&c| {
+                (u32::from(c) * 255 + alpha / 2)
+                    .checked_div(alpha)
+                    .map_or(0, |c| c.min(255) as u8)
+            }));
+            raw.push(px[3]);
+        }
+    }
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&raw).unwrap();
+    let compressed = encoder.finish().unwrap();
+
+    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    chunk(&mut out, b"IHDR", &ihdr);
+    chunk(&mut out, b"IDAT", &compressed);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// `UIImagePNGRepresentation()`: the image as an (autoreleased) `NSData`
+/// holding a PNG file, or nil if there is no image.
+fn UIImagePNGRepresentation(env: &mut Environment, image: id) -> id {
+    if image == nil {
+        return nil;
+    }
+    let cg_image = env.objc.borrow::<UIImageHostObject>(image).cg_image;
+    if cg_image == nil {
+        return nil;
+    }
+    let (width, height) = cg_image::borrow_image(&env.objc, cg_image).dimensions();
+    let png = encode_png(
+        width,
+        height,
+        cg_image::borrow_image(&env.objc, cg_image).pixels(),
+    );
+    let len: crate::mem::GuestUSize = png.len().try_into().unwrap();
+    let guest_bytes: crate::mem::MutVoidPtr = env.mem.alloc(len);
+    env.mem
+        .bytes_at_mut(guest_bytes.cast(), len)
+        .copy_from_slice(&png);
+    msg_class![env; NSData dataWithBytesNoCopy:guest_bytes length:len freeWhenDone:true]
+}
+
+pub const FUNCTIONS: FunctionExports = &[export_c_func!(UIImagePNGRepresentation(_))];
+
+#[cfg(test)]
+mod tests {
+    use super::encode_png;
+    use crate::image::Image;
+
+    #[test]
+    fn png_representation_can_be_read_back() {
+        // Opaque, half transparent (premultiplied) and fully transparent.
+        let pixels = [255, 0, 10, 255, 128, 64, 0, 128, 0, 0, 0, 0];
+        let png = encode_png(3, 1, &pixels);
+        let image = Image::from_bytes(&png).unwrap();
+        assert_eq!(image.dimensions(), (3, 1));
+        for (&a, &b) in image.pixels().iter().zip(&pixels) {
+            assert!(a.abs_diff(b) <= 1, "{:?}", image.pixels());
+        }
+    }
+}

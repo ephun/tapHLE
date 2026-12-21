@@ -149,6 +149,17 @@ pub const CLASSES: ClassExports = objc_classes! {
 // NSCoding implementation
 - (id)initWithCoder:(id)coder {
     let this = msg_super![env; this initWithCoder:coder];
+
+    // "Full Screen at Launch" in Interface Builder: the size in the nib is only
+    // the size of the design canvas, which is 568 points tall in a nib made for
+    // iPhone 5.
+    let key_ns_string = ns_string::get_static_str(env, "UIResizesToFullScreen");
+    if msg![env; coder decodeBoolForKey:key_ns_string] {
+        let screen: id = msg_class![env; UIScreen mainScreen];
+        let bounds: CGRect = msg![env; screen bounds];
+        () = msg![env; this setFrame:bounds];
+    }
+
     // Undocumented: windows seem to be hidden by default on iOS, unlike views.
     // Super call to bypass the overriden setter on this class, which would post
     // a notification.

@@ -374,6 +374,49 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_class![env; NSDate dateWithTimeIntervalSinceReferenceDate:since_reference]
 }
 
+- (id)dateByAddingComponents:(id)components
+        toDate:(id)date
+        options:(NSUInteger)_options {
+    let mut value = tm_from_date(env, date);
+
+    let year: NSInteger = msg![env; components year];
+    let month: NSInteger = msg![env; components month];
+    let week: NSInteger = msg![env; components week];
+    let day: NSInteger = msg![env; components day];
+    let hour: NSInteger = msg![env; components hour];
+    let minute: NSInteger = msg![env; components minute];
+    let second: NSInteger = msg![env; components second];
+
+    let defined = |v: NSInteger| {
+        if v == NS_UNDEFINED_DATE_COMPONENT {
+            0i64
+        } else {
+            v as i64
+        }
+    };
+
+    let total_months = defined(year) * 12 + defined(month);
+    if total_months != 0 {
+        value = add_months(value, total_months);
+    }
+
+    let extra_seconds = defined(week) * 7 * 24 * 60 * 60
+        + defined(day) * 24 * 60 * 60
+        + defined(hour) * 60 * 60
+        + defined(minute) * 60
+        + defined(second);
+
+    if extra_seconds != 0 {
+        let timestamp = calendar_date_to_timestamp(value) as i64 + extra_seconds;
+        value = timestamp_to_calendar_date(timestamp as time_t);
+    }
+
+    let unix_secs = calendar_date_to_timestamp(value);
+    let since_reference =
+        unix_secs as NSTimeInterval - SECS_FROM_UNIX_TO_APPLE_EPOCHS as f64;
+    msg_class![env; NSDate dateWithTimeIntervalSinceReferenceDate:since_reference]
+}
+
 @end
 
 };

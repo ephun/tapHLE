@@ -100,6 +100,18 @@ pub const CONSTANTS: ConstantExports = &[
         HostConstant::NSString(MPMoviePlayerWillEnterFullscreenNotification),
     ),
     (
+        "_MPMoviePlayerDidEnterFullscreenNotification",
+        HostConstant::NSString("MPMoviePlayerDidEnterFullscreenNotification"),
+    ),
+    (
+        "_MPMoviePlayerWillExitFullscreenNotification",
+        HostConstant::NSString("MPMoviePlayerWillExitFullscreenNotification"),
+    ),
+    (
+        "_MPMovieDurationAvailableNotification",
+        HostConstant::NSString("MPMovieDurationAvailableNotification"),
+    ),
+    (
         "_MPMoviePlayerDidExitFullscreenNotification",
         HostConstant::NSString(MPMoviePlayerDidExitFullscreenNotification),
     ),
@@ -171,6 +183,18 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 - (())setControlStyle:(MPMovieControlStyle)style {
     todo_objc_setter!(this, style);
+}
+- (())prepareToPlay {
+    // There is nothing to load until video playback is implemented.
+}
+- (bool)isPreparedToPlay {
+    true
+}
+- (())setShouldAutoplay:(bool)_autoplay {
+    // Playback only ever starts with an explicit -play.
+}
+- (())setFullscreen:(bool)fullscreen animated:(bool)_animated {
+    msg![env; this setFullscreen:fullscreen]
 }
 - (())setFullscreen:(bool)fullsreen {
     todo_objc_setter!(this, fullsreen);

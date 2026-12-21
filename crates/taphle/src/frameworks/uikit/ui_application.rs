@@ -174,6 +174,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.framework_state.uikit.ui_application.shared_application.unwrap_or(nil)
 }
 
+- (NSUInteger)enabledRemoteNotificationTypes {
+    // Push notifications are not implemented; report none enabled.
+    0
+}
+
 // This should only be called by UIApplicationMain
 - (id)init {
     assert!(env.framework_state.uikit.ui_application.shared_application.is_none());
@@ -685,6 +690,14 @@ pub const CONSTANTS: ConstantExports = &[
     (
         "_UIApplicationWillTerminateNotification",
         HostConstant::NSString(UIApplicationWillTerminateNotification),
+    ),
+    (
+        "_UIApplicationSignificantTimeChangeNotification",
+        HostConstant::NSString("UIApplicationSignificantTimeChangeNotification"),
+    ),
+    (
+        "_UITextViewTextDidChangeNotification",
+        HostConstant::NSString("UITextViewTextDidChangeNotification"),
     ),
     (
         "_UIApplicationDidReceiveMemoryWarningNotification",
